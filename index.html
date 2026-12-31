@@ -203,6 +203,21 @@ button:disabled {cursor:not-allowed;opacity:.55;}
   .app * {scroll-behavior:auto!important;}
 }
 
+
+/* Optional device identity preference; this is not a login or a saved transaction. */
+.remember-identity {
+  display:flex;align-items:center;gap:9px;
+  padding:10px 11px;min-height:44px;margin:10px 0 0;
+  border:1px solid #d7dfea;border-radius:8px;background:#f1f5fb;
+  color:#244879;font-size:.82rem;font-weight:700;line-height:1.3;cursor:pointer;
+}
+.remember-identity input[type="checkbox"] {
+  flex:0 0 20px;width:20px!important;height:20px!important;
+  min-width:20px!important;min-height:0!important;padding:0!important;margin:0!important;
+  accent-color:#1450a3;
+}
+.remember-identity:has(input:checked) {background:#e8f0fc;border-color:#aac4e5;}
+
 </style>
 </head>
 <body>
@@ -218,8 +233,12 @@ button:disabled {cursor:not-allowed;opacity:.55;}
         <div id="loadStatus" class="status" role="status">Loading LCEMS data...</div>
         <div class="grid"><div><label for="base">Base</label><select id="base"><option value="">Select base</option></select></div><div><label for="employee">Employee</label><select id="employee"><option value="">Select employee</option></select></div></div>
         <label for="truck">Truck / Unit (optional)</label><input id="truck" autocomplete="off" placeholder="Truck or unit number">
+        <label class="remember-identity" for="rememberIdentity">
+          <input id="rememberIdentity" type="checkbox" disabled>
+          <span>Remember my base and name on this device</span>
+        </label>
         <button id="detailsDone" type="button" class="primary done" disabled>Done</button>
-        <p class="muted">Details stay selected in this tab. Change them when another employee uses this device.</p>
+        <p class="muted">Use Remember on personal devices only. Truck/unit stays in this tab. Change your name when another employee uses this device.</p>
       </div>
     </details>
     <nav class="tabs" role="tablist" aria-label="Add supplies">
@@ -266,6 +285,7 @@ const API='https://script.google.com/macros/s/AKfycbwrXZGaueZJfG0oExVkc7ZI0W34BP
 const SUBMISSIONS_ENABLED=true;
 const STORAGE_KEY='lcems_usage_pending_v1';
 const DETAILS_KEY='lcems_usage_details_tab_v1';
+const REMEMBER_DETAILS_KEY='lcems_usage_remembered_identity_v1';
 const $=id=>document.getElementById(id);
 let catalog=[],scanner=null,starting=false,running=false,scanPaused=false,lastScan='',stopping=false;
 let activeView='scan',previousView='scan',lastItemKey=null,ready=false;
@@ -296,7 +316,7 @@ function updateSubmitButton(){
   button.textContent=submissionInProgress?'Submitting...':submissionBlocked?'Administrator Review Required':
     submissionNeedsConfirmation?'Retry Previous Submission':
     SUBMISSIONS_ENABLED?'Submit Supply Usage':'Submit Supply Usage (not enabled yet)';
-  for(const id of ['base','employee','truck','supplyId','addId','quickAddIvStart','quickAdd500Ns','start','detailsDone']) $(id).disabled=editingLocked()||(!ready&&['addId','quickAddIvStart','quickAdd500Ns','start','detailsDone'].includes(id))||(id==='start'&&starting);
+  for(const id of ['base','employee','truck','supplyId','addId','quickAddIvStart','quickAdd500Ns','start','detailsDone','rememberIdentity']) $(id).disabled=editingLocked()||(!ready&&['addId','quickAddIvStart','quickAdd500Ns','start','detailsDone','rememberIdentity'].includes(id))||(id==='start'&&starting);
   document.querySelectorAll('[data-group]').forEach(el=>el.disabled=editingLocked()||!ready);
   document.querySelectorAll('#review button, #catalog button, #sizeButtons button, #recent button').forEach(el=>el.disabled=editingLocked());
   $('recentPlus').disabled=editingLocked()||((lastItemKey?selected.get(lastItemKey)?.quantity:0)||0)>=50;
@@ -331,13 +351,62 @@ function saveDetails(){
   if(editingLocked()||!ready)return;
   try{sessionStorage.setItem(DETAILS_KEY,JSON.stringify({base:$('base').value,employee:$('employee').value,truck:$('truck').value.trim()}));}catch(_){}
 }
-function restoreDetails(){
+function hasIdentityOption(id,value){
+  return typeof value==='string'&&value!==''&&Array.from($(id).options).some(o=>o.value===value);
+}
+function readRememberedIdentity(){
   try{
-    const d=JSON.parse(sessionStorage.getItem(DETAILS_KEY)||'null');if(!d)return;
-    if(Array.from($('base').options).some(o=>o.value===d.base))$('base').value=d.base;
-    if(Array.from($('employee').options).some(o=>o.value===d.employee))$('employee').value=d.employee;
-    $('truck').value=String(d.truck||'');
+    const d=JSON.parse(localStorage.getItem(REMEMBER_DETAILS_KEY)||'null');
+    if(d&&hasIdentityOption('base',d.base)&&hasIdentityOption('employee',d.employee)){
+      return {base:d.base,employee:d.employee};
+    }
   }catch(_){}
+  return null;
+}
+function syncRememberedCheckbox(){
+  const remembered=readRememberedIdentity();
+  $('rememberIdentity').checked=!!remembered&&
+    remembered.base===$('base').value&&remembered.employee===$('employee').value;
+}
+function forgetRememberedIdentity(){
+  let stored;
+  try{stored=localStorage.getItem(REMEMBER_DETAILS_KEY);}
+  catch(_){return true;} // Storage is unavailable; no remembered identity can be restored.
+  if(stored===null)return true;
+  try{localStorage.removeItem(REMEMBER_DETAILS_KEY);return true;}
+  catch(_){
+    status('loadStatus',"Could not clear the remembered identity. Check this browser's site storage settings.",'error');
+    return false;
+  }
+}
+function saveRememberedIdentity(){
+  if(!$('rememberIdentity').checked)return forgetRememberedIdentity();
+  const base=$('base').value,employee=$('employee').value;
+  if(!hasIdentityOption('base',base)||!hasIdentityOption('employee',employee))return false;
+  try{
+    // Only base and employee are remembered across sessions. Never store truck,
+    // selected supplies, or transaction IDs in this device preference.
+    localStorage.setItem(REMEMBER_DETAILS_KEY,JSON.stringify({base,employee}));
+    return true;
+  }catch(_){
+    $('rememberIdentity').checked=false;
+    status('loadStatus','This browser could not remember your details on this device. You can still use this tab; press Done again to continue.','error');
+    return false;
+  }
+}
+function restoreDetails(){
+  let tabDetails=null;
+  try{
+    const d=JSON.parse(sessionStorage.getItem(DETAILS_KEY)||'null');
+    if(d&&typeof d==='object'&&!Array.isArray(d))tabDetails=d;
+  }catch(_){}
+  // Current-tab details take precedence, including a partial selection;
+  // remembered device details are used only when opening a fresh tab.
+  const d=tabDetails||readRememberedIdentity();
+  if(!d)return;
+  if(hasIdentityOption('base',d.base))$('base').value=d.base;
+  if(hasIdentityOption('employee',d.employee))$('employee').value=d.employee;
+  $('truck').value=tabDetails?String(d.truck||''):'';
 }
 function showDetails(){
   $('usageDetails').open=true;
@@ -418,7 +487,8 @@ async function loadData(){
       if(!Array.from($('employee').options).some(o=>o.value===d.employee))$('employee').add(new Option(d.employee,d.employee));
       $('base').value=d.base;$('employee').value=d.employee;$('truck').value=d.truckNumber||'';
     }else restoreDetails();
-    ready=true;updateIdentity();
+    ready=true;updateIdentity();syncRememberedCheckbox();
+    if(!pendingSubmissionData&&$('base').value&&$('employee').value)saveDetails();
     if($('base').value&&$('employee').value)$('usageDetails').open=false;
     status('loadStatus',`Ready · ${catalog.length} usable supplies`,'good');
     renderCatalog();updateSubmitButton();
@@ -617,9 +687,19 @@ $('continueAdding').addEventListener('click',()=>showView(previousView));
 $('recentMinus').addEventListener('click',()=>{if(lastItemKey)changeQty(lastItemKey,-1);});
 $('recentPlus').addEventListener('click',()=>{if(lastItemKey)changeQty(lastItemKey,1);});
 for(const id of ['base','employee','truck'])$(id).addEventListener(id==='truck'?'input':'change',saveDetails);
+$('rememberIdentity').addEventListener('change',()=>{
+  if(editingLocked()||!ready)return;
+  if(!$('rememberIdentity').checked&&!forgetRememberedIdentity()){
+    $('rememberIdentity').checked=true;
+  }
+});
 $('detailsDone').addEventListener('click',()=>{
+  if(editingLocked()||!ready)return;
   if(!$('base').value||!$('employee').value){status('loadStatus','Please select your base and name.','error');return;}
-  saveDetails();$('usageDetails').open=false;
+  saveDetails();
+  if(!saveRememberedIdentity())return;
+  status('loadStatus',`Ready · ${catalog.length} usable supplies`,'good');
+  $('usageDetails').open=false;
 });
 $('editReviewDetails').addEventListener('click',showDetails);
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('picker').hidden)closeSizePicker();});
